@@ -1599,6 +1599,44 @@ type TestTensor () =
             Assert.CheckEqual(t1Boolt2BoolNeqCorrect, t1Boolt2BoolNeq)
 
     [<Test>]
+    member _.TestTensorCompareBroadcast () =
+        // Comparisons broadcast the two tensors to a common shape
+        for combo in Combos.IntegralAndFloatingPoint do
+            let t = combo.tensor([1.; 2.; 3.])
+            let s = combo.tensor(2.)
+            Assert.CheckEqual(combo.tensor([1.; 0.; 0.], dtype=Dtype.Bool), t.lt(s))
+            Assert.CheckEqual(combo.tensor([1.; 1.; 0.], dtype=Dtype.Bool), t.le(s))
+            Assert.CheckEqual(combo.tensor([0.; 0.; 1.], dtype=Dtype.Bool), t.gt(s))
+            Assert.CheckEqual(combo.tensor([0.; 1.; 1.], dtype=Dtype.Bool), t.ge(s))
+            Assert.CheckEqual(combo.tensor([0.; 1.; 0.], dtype=Dtype.Bool), t.eq(s))
+            Assert.CheckEqual(combo.tensor([1.; 0.; 1.], dtype=Dtype.Bool), t.ne(s))
+            Assert.CheckEqual(combo.tensor([0.; 0.; 1.], dtype=Dtype.Bool), s.lt(t))
+
+            let m = combo.tensor([[1.; 2.; 3.]; [4.; 5.; 6.]])
+            let c = combo.tensor([[2.]; [5.]])
+            let mcLt = m.lt(c)
+            Assert.CheckEqual([|2; 3|], mcLt.shape)
+            Assert.CheckEqual(combo.tensor([[1.; 0.; 0.]; [1.; 0.; 0.]], dtype=Dtype.Bool), mcLt)
+            Assert.CheckEqual(combo.tensor([[0.; 1.; 0.]; [0.; 1.; 0.]], dtype=Dtype.Bool), m.eq(c))
+            Assert.CheckEqual(combo.tensor([[1.; 1.; 0.]; [1.; 1.; 0.]], dtype=Dtype.Bool), c.ge(m))
+            Assert.CheckEqual(combo.tensor([[0.; 0.; 0.]; [1.; 1.; 1.]], dtype=Dtype.Bool), m.gt(t))
+
+        for combo in Combos.Bool do
+            let t = combo.tensor([true; false])
+            Assert.CheckEqual(combo.tensor([false; true], dtype=Dtype.Bool), t.lt(combo.tensor(true)))
+
+    [<Test>]
+    member _.TestTensorCompareDifferentTypes () =
+        // Comparisons convert the two tensors to a common element type, as arithmetic operations do
+        for combo in Combos.IntegralAndFloatingPoint do
+            let t = combo.tensor([1.; 2.; 3.])
+            let f = combo.tensor([1.5; 2.; 2.5], dtype=Dtype.Float64)
+            Assert.CheckEqual(combo.tensor([1.; 0.; 0.], dtype=Dtype.Bool), t.lt(f))
+            Assert.CheckEqual(combo.tensor([0.; 1.; 0.], dtype=Dtype.Bool), t.eq(f))
+            Assert.CheckEqual(combo.tensor([0.; 0.; 1.], dtype=Dtype.Bool), f.lt(t))
+            Assert.CheckEqual(combo.tensor([1.; 1.; 0.], dtype=Dtype.Bool), t.lt(combo.tensor(2.5, dtype=Dtype.Float32)))
+
+    [<Test>]
     member _.TestTensorIsinf () =
         // isinf always returns bool tensor
         for combo in Combos.FloatingPoint do 

@@ -680,22 +680,42 @@ type Tensor =
         if hot < 0 || hot >= length then failwithf "Expecting 0 <= hot < length"
         a.zerosLike([|length|], ?device=device, ?dtype=dtype, ?backend=backend).addSlice([|hot|], a.onesLike([|1|], ?device=device, ?dtype=dtype, ?backend=backend))
 
+    /// Compares the primal values of two tensors element-wise. As in arithmetic operations, the values are first converted
+    /// to a common element type and broadcast to a common shape.
+    static member internal compareImpl(a:Tensor, b:Tensor, opName:string, fRaw:RawTensor * RawTensor -> RawTensor) =
+        let aRaw, bRaw =
+            if a.dtype = b.dtype then a.primalRaw, b.primalRaw
+            else
+                match Dtype.widen a.dtype b.dtype with
+                | None -> opNotSupported2 opName a.dtype b.dtype
+                | Some dtype -> a.primalRaw.Cast(dtype), b.primalRaw.Cast(dtype)
+        if aRaw.Shape = bRaw.Shape then TensorC(fRaw(aRaw, bRaw))
+        else
+            let shape = Shape.broadcast2 aRaw.Shape bRaw.Shape
+            TensorC(fRaw(aRaw.Expand(shape), bRaw.Expand(shape)))
+
     /// <summary>Computes element-wise \(a &lt; b\), returning a boolean tensor containing a <c>true</c> at each location where the comparison is true</summary>
-    member a.lt(b:Tensor) = TensorC(a.primalRaw.LtTT(b.primalRaw))
+    /// <remarks>The shapes of the two tensors must be broadcastable.</remarks>
+    member a.lt(b:Tensor) = Tensor.compareImpl(a, b, "lt", fun (a, b) -> a.LtTT(b))
 
     /// <summary>Computes element-wise \(a &gt; b\), returning a boolean tensor containing a <c>true</c> at each location where the comparison is true</summary>
-    member a.gt(b:Tensor) = TensorC(a.primalRaw.GtTT(b.primalRaw))
+    /// <remarks>The shapes of the two tensors must be broadcastable.</remarks>
+    member a.gt(b:Tensor) = Tensor.compareImpl(a, b, "gt", fun (a, b) -> a.GtTT(b))
 
     /// <summary>Computes element-wise \(a \leq b\), returning a boolean tensor containing a <c>true</c> at each location where the comparison is true</summary>
-    member a.le(b:Tensor) =TensorC(a.primalRaw.LeTT(b.primalRaw))
+    /// <remarks>The shapes of the two tensors must be broadcastable.</remarks>
+    member a.le(b:Tensor) = Tensor.compareImpl(a, b, "le", fun (a, b) -> a.LeTT(b))
 
     /// <summary>Computes element-wise \(a \geq b\), returning a boolean tensor containing a <c>true</c> at each location where the comparison is true</summary>
-    member a.ge(b:Tensor) = TensorC(a.primalRaw.GeTT(b.primalRaw))
+    /// <remarks>The shapes of the two tensors must be broadcastable.</remarks>
+    member a.ge(b:Tensor) = Tensor.compareImpl(a, b, "ge", fun (a, b) -> a.GeTT(b))
 
     /// <summary>Computes element-wise \(a = b\), returning a boolean tensor containing a <c>true</c> at each location where the comparison is true</summary>
-    member a.eq(b:Tensor) = TensorC(a.primalRaw.EqTT(b.primalRaw))
+    /// <remarks>The shapes of the two tensors must be broadcastable.</remarks>
+    member a.eq(b:Tensor) = Tensor.compareImpl(a, b, "eq", fun (a, b) -> a.EqTT(b))
 
     /// <summary>Computes element-wise \(a \neq b\), returning a boolean tensor containing a <c>true</c> at each location where the comparison is true</summary>
+    /// <remarks>The shapes of the two tensors must be broadcastable.</remarks>
     member a.ne(b:Tensor) = let e = a.eq(b) in e.lt(e.onesLike()) // Implement "not equal" relying on "equal"
 
     /// <summary>Returns a new tensor with boolean elements representing if each element is +/-INF or not.</summary>
