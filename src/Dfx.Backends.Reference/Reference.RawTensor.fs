@@ -1104,23 +1104,31 @@ module internal RawTensorCPU =
         let result = Array.map op t.Values
         (result, t.Shape)
 
-    let inline SumT(t: RawTensorCPU< ^T >) : (^T[] * Shape) =
+    // Sums are accumulated in the type ^A. For tensors stored in single precision it is double, as accumulating many
+    // values in single precision loses accuracy.
+    let inline SumT(t: RawTensorCPU< ^T >, toAcc: ^T -> ^A, ofAcc: ^A -> ^T) : (^T[] * Shape) =
         if Array.isEmpty t.Values then ([|zero< ^T >|], Shape.scalar) else // Return a zero-valued scalar tensor if summing a zero-sized tensor (not holding any value). This is mirroring the behavior in PyTorch 1.5.1.
-        let result = Array.reduce (+) t.Values
-        ([|result|], [||])
+        let values = t.Values
+        let mutable sum = toAcc values[0]
+        for i=1 to values.Length-1 do
+            sum <- sum + toAcc values[i]
+        ([|ofAcc sum|], [||])
     
-    let inline SumTDim(t: RawTensorCPU< ^T >, dim: int) : RawTensorCPU< ^T > =
-        let sBounds = Array2D.init t.Dim 3 (fun i j -> if j=0 then 0 elif j=1 then t.Shape[i]-1 else 0)
-        sBounds[dim, 1] <- 0
-        sBounds[dim, 2] <- 1
-        let s = t.ZerosLike(shape=t.Shape, dtype=t.Dtype.SummationType).GetSlice(sBounds) :?> RawTensorCPU<'T>
-        s.SetMutable()
-        for i=0 to t.Shape[dim]-1 do
-            sBounds[dim,0] <- i
-            sBounds[dim,1] <- i
-            sBounds[dim,2] <- 1
-            s.AddInPlace(t.GetSlice(sBounds).Cast(t.Dtype.SummationType))
-        s
+    let inline SumTDim(t: RawTensorCPU< ^T >, dim: int, toAcc: ^T -> ^A, ofAcc: ^A -> ^T) : (^T[] * Shape) =
+        // The values are stored in row-major order, so the n values summed into each element of the result are inner apart
+        let shape = t.Shape
+        let n = shape[dim]
+        let outer = shapeLength shape[..dim-1]
+        let inner = shapeLength shape[dim+1..]
+        let values = t.Values
+        let sums = Array.create (outer * inner) zero< ^A >
+        for o=0 to outer-1 do
+            for i=0 to n-1 do
+                let src = (o * n + i) * inner
+                let dst = o * inner
+                for j=0 to inner-1 do
+                    sums[dst + j] <- sums[dst + j] + toAcc values[src + j]
+        (Array.map ofAcc sums, Array.removeAt dim shape)
 
     let inline SignT op (t: RawTensorCPU< ^T >) : (^T[] * Shape) =
         let result = t.Values |> Array.map op
@@ -1277,14 +1285,14 @@ type RawTensorFloat32(values: float32[], shape:Shape, device) =
     override t1.Conv3D(t2, stride, padding) = RawTensorCPU.Conv3D (t1, t2, stride, padding) :> _
     override t.NegT() = RawTensorCPU.NegT (~-) (t) |> create
     override t.SumT(resultType) =
-        let res = RawTensorCPU.SumT(t) |> create
+        let res = RawTensorCPU.SumT(t, float, float32) |> create
         match resultType with 
         | None -> res
         | Some dtype -> res.Cast(dtype)
     override t.SumTDim(dim, resultType) =
-        let res = RawTensorCPU.SumTDim(t, dim)
+        let res = RawTensorCPU.SumTDim(t, dim, float, float32) |> create
         match resultType with 
-        | None -> res :> _
+        | None -> res
         | Some dtype -> res.Cast(dtype)
     override t.SignT() = RawTensorCPU.SignT (sign >> float32) t |> create
     override t.FloorT() = RawTensorCPU.FloorT(t) |> create
@@ -1381,14 +1389,14 @@ type RawTensorFloat64(values: double[], shape:Shape, device) =
     override t1.Conv3D(t2, stride, padding) = RawTensorCPU.Conv3D (t1, t2, stride, padding) :> _
     override t.NegT() = RawTensorCPU.NegT (~-) (t) |> create
     override t.SumT(resultType) =
-        let res = RawTensorCPU.SumT(t) |> create
+        let res = RawTensorCPU.SumT(t, id, id) |> create
         match resultType with 
         | None -> res
         | Some dtype -> res.Cast(dtype)
     override t.SumTDim(dim, resultType) =
-        let res = RawTensorCPU.SumTDim(t, dim)
+        let res = RawTensorCPU.SumTDim(t, dim, id, id) |> create
         match resultType with 
-        | None -> res :> _
+        | None -> res
         | Some dtype -> res.Cast(dtype)
     override t.SignT() = RawTensorCPU.SignT (sign >> double) t |> create
     override t.FloorT() = RawTensorCPU.FloorT(t) |> create
@@ -1869,14 +1877,14 @@ type RawTensorInt64(values: int64[], shape:Shape, device) =
     override t1.Conv3D(t2, stride, padding) = RawTensorCPU.Conv3D (t1, t2, stride, padding) :> _
     override t.NegT() = RawTensorCPU.NegT (~-) (t) |> create
     override t.SumT(resultType) =
-        let res = RawTensorCPU.SumT(t) |> create
+        let res = RawTensorCPU.SumT(t, id, id) |> create
         match resultType with 
         | None -> res
         | Some dtype -> res.Cast(dtype)
     override t.SumTDim(dim, resultType) =
-        let res = RawTensorCPU.SumTDim(t, dim)
+        let res = RawTensorCPU.SumTDim(t, dim, id, id) |> create
         match resultType with 
-        | None -> res :> _
+        | None -> res
         | Some dtype -> res.Cast(dtype)
     override t.SignT() = RawTensorCPU.SignT (sign >> int64) t |> create
     override t.AbsT() = RawTensorCPU.AbsT abs t |> create
@@ -2078,14 +2086,14 @@ type RawTensorFloat16(values: float32[], shape:Shape, device) =
     override t1.Conv3D(t2, stride, padding) = RawTensorCPU.Conv3D (t1, t2, stride, padding) :> _
     override t.NegT() = RawTensorCPU.NegT (~-) (t) |> create
     override t.SumT(resultType) =
-        let res = RawTensorCPU.SumT(t) |> create
+        let res = RawTensorCPU.SumT(t, float, float32) |> create
         match resultType with 
         | None -> res
         | Some dtype -> res.Cast(dtype)
     override t.SumTDim(dim, resultType) =
-        let res = RawTensorCPU.SumTDim(t, dim)
+        let res = RawTensorCPU.SumTDim(t, dim, float, float32) |> create
         match resultType with 
-        | None -> res :> _
+        | None -> res
         | Some dtype -> res.Cast(dtype)
     override t.SignT() = RawTensorCPU.SignT (sign >> float32) t |> create
     override t.FloorT() = RawTensorCPU.FloorT(t) |> create
@@ -2182,14 +2190,14 @@ type RawTensorBFloat16(values: float32[], shape:Shape, device) =
     override t1.AvgPoolReverse3D(originalInput, kernelSize, stride, padding) = RawTensorCPU.AvgPoolReverse3D float32 (t1, originalInput, kernelSize, stride, padding) :> _
     override t.NegT() = RawTensorCPU.NegT (~-) (t) |> create
     override t.SumT(resultType) =
-        let res = RawTensorCPU.SumT(t) |> create
+        let res = RawTensorCPU.SumT(t, float, float32) |> create
         match resultType with 
         | None -> res
         | Some dtype -> res.Cast(dtype)
     override t.SumTDim(dim, resultType) =
-        let res = RawTensorCPU.SumTDim(t, dim)
+        let res = RawTensorCPU.SumTDim(t, dim, float, float32) |> create
         match resultType with 
-        | None -> res :> _
+        | None -> res
         | Some dtype -> res.Cast(dtype)
     override t.SignT() = RawTensorCPU.SignT (sign >> float32) t |> create
     override t.FloorT() = RawTensorCPU.FloorT(t) |> create
