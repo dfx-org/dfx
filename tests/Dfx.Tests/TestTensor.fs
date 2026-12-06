@@ -2670,6 +2670,29 @@ type TestTensor () =
             Assert.CheckEqual(t3, t3Correct)
 
     [<Test>]
+    member _.TestTensorSumAccuracy () =
+        // Accumulated in single precision, each of these sums of a million values would be off by about 1%
+        for combo in Combos.FloatingPointExcept16s do
+            let n = 1000000
+            let correct = 0.1 * float n
+            Assert.True(combo.full([n], 0.1).sum().allclose(combo.tensor(correct), 1e-5))
+            Assert.True(combo.full([n; 2], 0.1).sum(0).allclose(combo.full([2], correct), 1e-5))
+            Assert.True(combo.full([2; n], 0.1).sum(1).allclose(combo.full([2], correct), 1e-5))
+
+    [<Test>]
+    member _.TestTensorSumDimZeroSized () =
+        // For a tensor with a dimension of length zero, summing over that dimension gives zeros, and summing over another
+        // dimension gives an empty tensor
+        for combo in Combos.IntegralAndFloatingPoint do
+            let t = combo.zeros([2; 0; 3])
+            let dtype = combo.dtype.SummationType
+            for dim, keepDim, shape in [ 0, false, [0; 3]; 1, false, [2; 3]; 2, false, [2; 0]; 1, true, [2; 1; 3] ] do
+                let tSum = t.sum(dim, keepDim=keepDim)
+                Assert.CheckEqual(Array.ofList shape, tSum.shape)
+                Assert.CheckEqual(dtype, tSum.dtype)
+                Assert.CheckEqual(combo.zeros(shape, dtype=dtype), tSum)
+
+    [<Test>]
     member _.TestTensorSumToSizeT () =
         for combo in Combos.IntegralAndFloatingPoint do 
             let t1 = combo.tensor([1.; 2.; 3.])
