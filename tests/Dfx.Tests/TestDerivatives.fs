@@ -1331,6 +1331,73 @@ type TestDerivatives () =
             Assert.True(revyd.allclose(revydCorrect, 0.01))
 
     [<Test>]
+    member _.TestDerivativeMatMulT3T3 () =
+        // The derivatives of a batched matrix product are those of the matrix product of each batch entry
+        for combo in Combos.AllDevicesAndBackendsFloat32 do
+            let x = combo.tensor([[[1., 2., 3.], [4., 5., 6.]], [[7., 8., 9.], [10., 11., 12.]]])
+            let xd = combo.tensor([[[1., 0., 0.], [0., 1., 0.]], [[0., 0., 1.], [1., 1., 1.]]])
+            let y = combo.tensor([[[1., 0.], [0., 1.], [1., 1.]], [[2., 1.], [1., 2.], [0., 1.]]])
+            let yd = combo.tensor([[[0., 1.], [1., 0.], [0., 0.]], [[1., 1.], [0., 0.], [1., 0.]]])
+            let zCorrect = combo.tensor([[[4., 5.], [10., 11.]], [[22., 32.], [31., 44.]]])
+            let zd = combo.tensor([[[1., 2.], [3., 4.]], [[5., 6.], [7., 8.]]])
+
+            let fwdz = x.forwardDiff(xd).matmul(y.forwardDiff(yd))
+            let fwdzd = fwdz.derivative
+            let fwdzdCorrect = combo.tensor([[[3., 1.], [5., 5.]], [[16., 8.], [25., 14.]]])
+
+            let revx = x.reverseDiff()
+            let revy = y.reverseDiff()
+            let revz = revx.matmul(revy)
+            revz.reverse(zd)
+            let revxd = revx.derivative
+            let revxdCorrect = combo.tensor([[[1., 2., 3.], [3., 4., 7.]], [[16., 17., 6.], [22., 23., 8.]]])
+            let revyd = revy.derivative
+            let revydCorrect = combo.tensor([[[13., 18.], [17., 24.], [21., 30.]], [[105., 122.], [117., 136.], [129., 150.]]])
+
+            // Only one of the two tensors is differentiated
+            let revx2 = x.reverseDiff()
+            revx2.matmul(y).reverse(zd)
+            let revy2 = y.reverseDiff()
+            x.matmul(revy2).reverse(zd)
+
+            Assert.CheckEqual(zCorrect, fwdz)
+            Assert.CheckEqual(fwdzdCorrect, fwdzd)
+            Assert.CheckEqual(zCorrect, revz)
+            Assert.CheckEqual(revxdCorrect, revxd)
+            Assert.CheckEqual(revydCorrect, revyd)
+            Assert.CheckEqual(revxdCorrect, revx2.derivative)
+            Assert.CheckEqual(revydCorrect, revy2.derivative)
+
+    [<Test>]
+    member _.TestDerivativeMatMulT2T3 () =
+        // The matrix is expanded along the batch dimension, so its derivative is summed over the batch entries
+        for combo in Combos.AllDevicesAndBackendsFloat32 do
+            let x = combo.tensor([[1., 2., 3.], [4., 5., 6.]])
+            let xd = combo.tensor([[1., 0., 0.], [0., 1., 0.]])
+            let y = combo.tensor([[[1., 0.], [0., 1.], [1., 1.]], [[2., 1.], [1., 2.], [0., 1.]]])
+            let yd = combo.tensor([[[0., 1.], [1., 0.], [0., 0.]], [[1., 1.], [0., 0.], [1., 0.]]])
+            let zCorrect = combo.tensor([[[4., 5.], [10., 11.]], [[4., 8.], [13., 20.]]])
+
+            let fwdz = x.forwardDiff(xd).matmul(y.forwardDiff(yd))
+            let fwdzd = fwdz.derivative
+            let fwdzdCorrect = combo.tensor([[[3., 1.], [5., 5.]], [[6., 2.], [11., 6.]]])
+
+            let revx = x.reverseDiff()
+            let revy = y.reverseDiff()
+            let revz = revx.matmul(revy)
+            revz.reverse(combo.tensor([[[1., 2.], [3., 4.]], [[5., 6.], [7., 8.]]]))
+            let revxd = revx.derivative
+            let revxdCorrect = combo.tensor([[17., 19., 9.], [25., 27., 15.]])
+            let revyd = revy.derivative
+            let revydCorrect = combo.tensor([[[13., 18.], [17., 24.], [21., 30.]], [[33., 38.], [45., 52.], [57., 66.]]])
+
+            Assert.CheckEqual(zCorrect, fwdz)
+            Assert.CheckEqual(fwdzdCorrect, fwdzd)
+            Assert.CheckEqual(zCorrect, revz)
+            Assert.CheckEqual(revxdCorrect, revxd)
+            Assert.CheckEqual(revydCorrect, revyd)
+
+    [<Test>]
     member _.TestTensorStackTs () =
         for combo in Combos.AllDevicesAndBackendsFloat32 do
             let fwdxa = combo.tensor([1.; 2.]).forwardDiff(combo.tensor([10.; 20.]))
