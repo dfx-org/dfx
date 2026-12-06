@@ -439,7 +439,7 @@ module rec Shape =
     let canExpand (oldShape: Shape) (newShape: Shape) =
         newShape.Length >= oldShape.Length &&
         let trim = newShape.Length - oldShape.Length
-        newShape[..trim-1] |> Array.forall (fun m -> m >= 1)
+        newShape[..trim-1] |> Array.forall (fun m -> m >= 0)
             && (oldShape,newShape[trim..]) ||> Array.forall2 (fun n m -> n = 1 || n = m)
 
     /// Checks if one shape can expand into another through the addition of broadcast dimensions.
@@ -644,16 +644,15 @@ module rec Shape =
 
     /// Finds the shape into which `shape1` and `shape2` can be expanded.
     let broadcast2 (shape1: Shape) (shape2: Shape) =
-        if canExpand shape1 shape2 || canExpand shape2 shape1 then
-            let n1 = shape1.Length
-            let n2 = shape2.Length
-            let mx = max n1 n2
-            let mn = mx - min n1 n2
-            Array.init mx (fun i ->
-                if i < mn then (if n1 > n2 then shape1[i] else shape2[i])
-                elif n1 > n2 then max shape1[i] shape2[i-mn]
-                else max shape1[i-mn] shape2[i])
-        else failwithf "shapes %A and %A are not related by broadcasting - each dimension must either be extra, equal, expand from 1" shape1 shape2
+        let n = max shape1.Length shape2.Length
+        // The shapes are aligned at their last dimension, and a missing leading dimension counts as a dimension of size 1
+        let dimSize (shape: Shape) i = if i < n - shape.Length then 1 else shape[i - n + shape.Length]
+        Array.init n (fun i ->
+            let d1 = dimSize shape1 i
+            let d2 = dimSize shape2 i
+            if d1 = d2 || d2 = 1 then d1
+            elif d1 = 1 then d2
+            else failwithf "shapes %A and %A are not related by broadcasting - each dimension must either be extra, equal, expand from 1" shape1 shape2)
 
     /// Finds the shape into which all the shapes can be expanded.
     let broadcastShapes (shapes: Shape[]) = Array.reduce broadcast2 shapes

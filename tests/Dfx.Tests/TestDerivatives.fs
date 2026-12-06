@@ -327,6 +327,33 @@ type TestDerivatives () =
                     Assert.CheckEqual(revyd.sum(),revyd2.sum())
 
     [<Test>]
+    member _.TestDerivativeBroadcastBothWays () =
+        // Each tensor is expanded in a different dimension, and its derivative is summed over that dimension
+        for combo in Combos.AllDevicesAndBackendsFloat32 do
+            let fwdx = combo.tensor([1., 2., 3.]).forwardDiff(combo.tensor([2., 0., 1.]))
+            let fwdy = combo.tensor([[10.], [20.]]).forwardDiff(combo.tensor([[1.], [-1.]]))
+            let fwdz = fwdx * fwdy
+            let fwdzCorrect = combo.tensor([[10., 20., 30.], [20., 40., 60.]])
+            let fwdzd = fwdz.derivative
+            let fwdzdCorrect = combo.tensor([[21., 2., 13.], [39., -2., 17.]])
+
+            let revx = combo.tensor([1., 2., 3.]).reverseDiff()
+            let revy = combo.tensor([[10.], [20.]]).reverseDiff()
+            let revz = revx * revy
+            let revzCorrect = combo.tensor([[10., 20., 30.], [20., 40., 60.]])
+            revz.reverse(combo.tensor([[1., 2., 3.], [4., 5., 6.]]))
+            let revxd = revx.derivative
+            let revxdCorrect = combo.tensor([90., 120., 150.])
+            let revyd = revy.derivative
+            let revydCorrect = combo.tensor([[14.], [32.]])
+
+            Assert.CheckEqual(fwdzCorrect, fwdz)
+            Assert.CheckEqual(fwdzdCorrect, fwdzd)
+            Assert.CheckEqual(revzCorrect, revz)
+            Assert.CheckEqual(revxdCorrect, revxd)
+            Assert.CheckEqual(revydCorrect, revyd)
+
+    [<Test>]
     member _.TestDerivativeSubTT () =
         for combo in Combos.AllDevicesAndBackendsFloat32 do
             let fwdx = combo.tensor([1., 2., 3.]).forwardDiff(combo.tensor([10., 20., 30.]))

@@ -1891,6 +1891,27 @@ type TestTensor () =
         Assert.CheckEqual(t7Expected, t7Results)
         Assert.CheckEqual(t7Expected, t7CommuteResults)
 
+    [<Test>]
+    member _.TestTensorBroadcastBothWays () =
+        // Each of the two tensors can be the one that is expanded in a given dimension
+        for combo in Combos.FloatingPointExcept16s do
+            let t1 = combo.tensor([1.; 2.; 4.]) // 3
+            let t2 = combo.tensor([[2.]; [8.]]) // 2x1
+            Assert.CheckEqual(combo.tensor([[3.; 4.; 6.]; [9.; 10.; 12.]]), t1 + t2)
+            Assert.CheckEqual(combo.tensor([[3.; 4.; 6.]; [9.; 10.; 12.]]), t2 + t1)
+            Assert.CheckEqual(combo.tensor([[-1.; 0.; 2.]; [-7.; -6.; -4.]]), t1 - t2)
+            Assert.CheckEqual(combo.tensor([[2.; 4.; 8.]; [8.; 16.; 32.]]), t1 * t2)
+            Assert.CheckEqual(combo.tensor([[0.5; 1.; 2.]; [0.125; 0.25; 0.5]]), t1 / t2)
+            Assert.CheckEqual(combo.tensor([[2.; 4.; 16.]; [8.; 64.; 4096.]]), t2 ** t1)
+            Assert.CheckEqual(combo.tensor([[1.; 0.; 0.]; [1.; 1.; 1.]], dtype=Dtype.Bool), t1.lt(t2))
+
+            // A dimension of size 1 also expands to a dimension of size 0
+            Assert.CheckEqual([|0|], (combo.tensor([1.]) + combo.zeros([0])).shape)
+            Assert.CheckEqual([|0|], (combo.zeros([0]) + combo.tensor([1.])).shape)
+            Assert.CheckEqual([|0; 3|], (t1 + combo.zeros([0; 3])).shape)
+
+            isAnyException(fun () -> t1 + combo.tensor([1.; 2.]))
+
 
 
     [<Test>]
@@ -2654,6 +2675,19 @@ type TestTensor () =
             let t3Correct = t3Unexpanded.expand([| 2;6;3;2 |])
 
             Assert.True(t3.allclose(t3Correct, 0.00001))
+
+    [<Test>]
+    member _.TestTensorMatMulBroadcast3 () =
+        // The batch dimensions of both tensors are expanded: 2x1x3x4 times 5x4x6 gives 2x5x3x6
+        for combo in Combos.FloatingPointExcept16s do
+            let t1 = combo.arange(24.).view([2;1;3;4])
+            let t2 = combo.arange(120.).view([5;4;6])
+            let t3 = t1.matmul(t2)
+            Assert.CheckEqual([|2;5;3;6|], t3.shape)
+            for i in 0..1 do
+                for j in 0..4 do
+                    let t3Correct = t1[i,0].matmul(t2[j])
+                    Assert.True(t3[i,j].allclose(t3Correct, 0.00001))
 
     [<Test>]
     member _.TestTensorNegT () =
@@ -4073,6 +4107,10 @@ type TestTensor () =
             let t6Expand2 = t6.expand([2;-1;-1]) // 2x3x1
             let t6ExpandCorrect2 = combo.tensor([[[1.]; [2.]; [3.]] ; [[1.]; [2.]; [3.]]])
             Assert.CheckEqual(t6ExpandCorrect2, t6Expand2)
+
+            let t7 = combo.tensor([1.; 2.; 3.]) // 3
+            let t7Expand = t7.expand([0;3]) // 0x3
+            Assert.CheckEqual([|0; 3|], t7Expand.shape)
 
     [<Test>]
     member _.TestTensorExpandAs () =
