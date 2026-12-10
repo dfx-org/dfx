@@ -148,6 +148,21 @@ type TestTensor () =
             Assert.AreEqual(tensorBool.dtype, Dtype.Bool)
 
     [<Test>]
+    member _.TestTensorCreateDtypeFollowsDefault () =
+        // Double data with no dtype given takes the default floating-point dtype set with dfx.config
+        for combo in Combos.AllDevicesAndBackendsFloat32 do
+            for dtype in [Dtype.Float64; Dtype.Float16; Dtype.BFloat16] do
+                use _holder = dfx.useConfig(dtype, combo.device, combo.backend)
+                Assert.AreEqual(dtype, dfx.tensor([1.; 2.; 3.]).dtype)
+                Assert.AreEqual(dtype, dfx.tensor([|1.; 2.; 3.|]).dtype)
+                Assert.AreEqual(dtype, dfx.tensor(2.5).dtype)
+                // Single-precision and integer data keep their own dtypes
+                Assert.AreEqual(Dtype.Float32, dfx.tensor([1.f; 2.f]).dtype)
+                Assert.AreEqual(Dtype.Int32, dfx.tensor([1; 2]).dtype)
+            use _holder = dfx.useConfig(Dtype.Float64, combo.device, combo.backend)
+            Assert.AreEqual(0.1, dfx.tensor([0.1]).toArray1D<double>()[0])
+
+    [<Test>]
     member _.TestTensorHandle () =
         for combo in Combos.Float32 do
            if combo.backend = Backend.Reference then
