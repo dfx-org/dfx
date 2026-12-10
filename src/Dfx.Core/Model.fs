@@ -85,10 +85,12 @@ type ParameterDict() =
     member d.clear() = d.parameters.Clear()
 
     /// <summary>TBD</summary>
-    member d.add(name, parameter:Parameter) = 
-        if d.device <> parameter.value.device then failwithf "Expecting a parameter with device %A but received %A" d.device parameter.value.device
-        if d.dtype <> parameter.value.dtype then failwithf "Expecting a parameter with dtype %A but received %A" d.dtype parameter.value.dtype
-        if d.backend <> parameter.value.backend then failwithf "Expecting a parameter with backend %A but received %A" d.backend parameter.value.backend
+    member d.add(name, parameter:Parameter) =
+        // The first parameter sets the device, element type and backend of the dictionary
+        if d.parameters.Count > 0 then
+            if d.device <> parameter.value.device then failwithf "Expecting a parameter with device %A but received %A" d.device parameter.value.device
+            if d.dtype <> parameter.value.dtype then failwithf "Expecting a parameter with dtype %A but received %A" d.dtype parameter.value.dtype
+            if d.backend <> parameter.value.backend then failwithf "Expecting a parameter with backend %A but received %A" d.backend parameter.value.backend
         d.parameters.Add(name, parameter)
 
     /// <summary>TBD</summary>
