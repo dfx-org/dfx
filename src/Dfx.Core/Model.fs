@@ -119,7 +119,8 @@ type ParameterDict() =
                 if differentiable then
                     p.value <- other[n]
                 else
-                    p.value <- other[n].primalDeep
+                    // Only the values are taken: the parameter keeps its device, element type and backend
+                    p.value <- other[n].primalDeep.move(p.value.device, p.value.dtype, p.value.backend)
             elif strict then 
                 failwithf "ParameterDict.set: key %A not found in other" n)
 
