@@ -87,7 +87,14 @@ type Adam(model, ?lr:Tensor, ?beta1:Tensor, ?beta2:Tensor, ?eps:Tensor, ?weightD
         stateExpAvgSq[name] <- expAvgSq
         let biasCorrection1 = 1. - beta1 ** o.stateStep
         let biasCorrection2 = 1. - beta2 ** o.stateStep
-        let denom = (expAvgSq.sqrt() / biasCorrection2.sqrt()).add(eps)
+        // The average of the squared gradient stays 0 while the gradient is 0, and the square root has no derivative at 0.
+        // There, sqrt(0 + 1) - 1 gives the same value, with a derivative of 0.
+        let expAvgSqSqrt =
+            if expAvgSq.isNoDiff then expAvgSq.sqrt()
+            else
+                let atZero = expAvgSq.eq(expAvgSq.zerosLike()).cast(expAvgSq.dtype)
+                (expAvgSq + atZero).sqrt() - atZero
+        let denom = (expAvgSqSqrt / biasCorrection2.sqrt()).add(eps)
         let stepSize = lr / biasCorrection1
         t - stepSize * (expAvg/denom)
 
