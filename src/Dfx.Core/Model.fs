@@ -60,6 +60,10 @@ type ParameterDict() =
     interface System.Collections.IEnumerable with
         member d.GetEnumerator() = (d :> IEnumerable<string*Parameter>).GetEnumerator() :> System.Collections.IEnumerator
 
+    interface INamedTensors with
+        member d.NamedTensors = [ for n, p in d -> n, p.value ]
+        member d.AddNamedTensors(tensors) = for n, t in tensors do d.add(n, Parameter(t))
+
     member d.count = d.parameters.Count
 
     member d.device
