@@ -83,6 +83,38 @@ type TestModel () =
         Assert.AreEqual("Model(Model)", m.ToString())
 
     [<Test>]
+    member _.TestParameterDictFirstParameterSetsConfiguration () =
+        // The first parameter sets the device, element type and backend of a dictionary, whatever the defaults are
+        for combo in Combos.AllDevicesAndBackendsFloat32 do
+            let d = ParameterDict()
+            d.add("a", Parameter(combo.tensor([1.; 2.], dtype=Dtype.Float64)))
+            Assert.CheckEqual(Dtype.Float64, d.dtype)
+            Assert.CheckEqual(combo.device, d.device)
+            Assert.CheckEqual(combo.backend, d.backend)
+            isException(fun () -> d.add("b", Parameter(combo.tensor([1.; 2.], dtype=Dtype.Float32))))
+
+        // A state saved in Float64 loads under the default Float32 configuration
+        let net = Linear(2, 2)
+        net.move(dtype=Dtype.Float64)
+        let fileName = System.IO.Path.GetTempFileName()
+        dfx.save(net.state, fileName)
+        let state: ParameterDict = dfx.load(fileName)
+        Assert.CheckEqual(Dtype.Float64, state.dtype)
+
+    [<Test>]
+    member _.TestOptimizersOnModelInOtherConfiguration () =
+        // Optimizers keep state for each parameter, in a dictionary of the configuration of the model
+        let x = dfx.tensor([[1.; 2.]; [3.; 4.]], dtype=Dtype.Float64)
+        for makeOptimizer in [ (fun m -> Adam(m) :> Optimizer); (fun m -> SGD(m, momentum=dfx.tensor(0.9)) :> Optimizer) ] do
+            let model = Linear(2, 1)
+            model.move(dtype=Dtype.Float64)
+            let optimizer = makeOptimizer model
+            model.reverseDiff()
+            model.forward(x).sum().reverse()
+            optimizer.step()
+            Assert.CheckEqual(Dtype.Float64, model.dtype)
+
+    [<Test>]
     member _.TestParameterDictFlattenUnflatten () =
         let d1t1 = Parameter <| dfx.randn([15;5])
         let d1t2 = Parameter <| dfx.randn(4)
