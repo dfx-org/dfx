@@ -120,7 +120,7 @@ jobs:
   pack_core:
 
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     needs: test_release
 
     steps:
@@ -162,6 +162,8 @@ jobs:
           fi
           dotnet nuget push "${packages[0]}" --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY" --skip-duplicate
         done
+    # The bundles are published only once these packages can be downloaded from nuget.org. That usually takes a few
+    # minutes, but it has taken more than 15, so wait for up to an hour.
     - name: Verify core packages on NuGet
       run: |
         set -euo pipefail
@@ -169,7 +171,7 @@ jobs:
         for id in dfx-Dfx.Core dfx-Dfx.Data dfx-Dfx.Backends.Reference dfx-Dfx.Backends.Torch; do
           normalized_id=${id,,}
           url="https://api.nuget.org/v3-flatcontainer/$normalized_id/$version/$normalized_id.$version.nupkg"
-          curl --fail --silent --show-error --retry 90 --retry-all-errors --retry-delay 10 --output /dev/null "$url"
+          curl --fail --silent --show-error --retry 360 --retry-all-errors --retry-delay 10 --output /dev/null "$url"
         done
 
   pack_cpu:
