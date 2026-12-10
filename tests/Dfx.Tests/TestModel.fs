@@ -443,6 +443,34 @@ type TestModel () =
         Assert.CheckEqual(y1, y2)
 
     [<Test>]
+    member _.TestModelSetStateKeepsConfiguration () =
+        // Setting the state takes only the values: the model keeps its device, element type and backend
+        for combo in Combos.AllDevicesAndBackendsFloat32 do
+            let net1 = ModelStyle1WithParamBuffer()
+            net1.move(combo.device, combo.dtype, combo.backend)
+            let fileName = System.IO.Path.GetTempFileName()
+            dfx.save(net1.state, fileName)
+
+            let net2 = ModelStyle1WithParamBuffer()
+            net2.move(combo.device, combo.dtype, combo.backend)
+            net2.state <- dfx.load(fileName)
+            for _, p in net2.state do
+                Assert.CheckEqual(combo.device, p.value.device)
+                Assert.CheckEqual(combo.dtype, p.value.dtype)
+                Assert.CheckEqual(combo.backend, p.value.backend)
+            Assert.CheckEqual(net1.stateVector, net2.stateVector)
+
+            // The values of a state with another element type and backend are converted
+            let net3 = ModelStyle1WithParamBuffer()
+            net3.move(Device.CPU, Dtype.Float64, Backend.Reference)
+            net2.state <- net3.state
+            for _, p in net2.state do
+                Assert.CheckEqual(combo.device, p.value.device)
+                Assert.CheckEqual(combo.dtype, p.value.dtype)
+                Assert.CheckEqual(combo.backend, p.value.backend)
+            Assert.True(net3.stateVector.allclose(net2.stateVector.move(Device.CPU, Dtype.Float64, Backend.Reference), 1e-6))
+
+    [<Test>]
     member _.TestModelSaveLoad () =
         let net1 = ModelStyle1WithParamBuffer()
         let p1 = net1.stateVector
