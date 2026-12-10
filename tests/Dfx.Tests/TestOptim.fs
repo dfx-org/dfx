@@ -138,3 +138,42 @@ type TestOptim () =
                 dfx.mseLoss(o, t) * 0 + (1000. - float steps)
             optim.sgd(net, dataloader, loss, epochs=epochs, print=false)
             Assert.AreEqual(epochs * dataloader.length, steps)
+
+    // The derivative of the loss after three steps with respect to the learning rate, by forward-mode differentiation and by a
+    // central difference. The second input is always 0, so the gradient of its weight is 0 at every step.
+    member _.LearningRateHypergradient(combo: ComboInfo, makeOptimizer: Model -> Tensor -> Optimizer) =
+        let x = combo.tensor([[1.; 0.]; [2.; 0.]; [3.; 0.]])
+        let y = combo.tensor([[1.]; [2.]; [3.]])
+        let lossAfterSteps (lr: Tensor) =
+            let model = Linear(2, 1)
+            model.parametersVector <- combo.tensor([0.5; -0.5; 0.1])
+            let optimizer = makeOptimizer model lr
+            for _ in 1 .. 3 do
+                model.reverseDiff()
+                let loss = (model.forward(x) - y).pow(2).mean()
+                loss.reverse()
+                optimizer.step()
+            (model.forward(x) - y).pow(2).mean()
+        let lr = combo.tensor(0.1)
+        let loss = lossAfterSteps (lr.forwardDiff(combo.tensor(1.)))
+        // Differentiating does not change the value of the loss
+        Assert.AreEqual((lossAfterSteps lr).toDouble(), loss.primal.toDouble())
+        let h = 1e-6
+        let difference = (lossAfterSteps (lr + h) - lossAfterSteps (lr - h)) / (2. * h)
+        loss.derivative, difference
+
+    [<Test>]
+    member t.TestOptimSGDHypergradient () =
+        for combo in Combos.FloatingPointExcept16s |> List.filter (fun c -> c.dtype = Dtype.Float64) do
+            use _holder = dfx.useConfig(combo.dtype, combo.device, combo.backend)
+            let hypergradient, difference = t.LearningRateHypergradient(combo, fun model lr -> SGD(model, lr=lr))
+            Assert.True(hypergradient.allclose(difference, 1e-5, 1e-8))
+
+    [<Test>]
+    member t.TestOptimAdamHypergradient () =
+        // The running average of the squared gradient of the second weight is 0, where the square root has no derivative
+        for combo in Combos.FloatingPointExcept16s |> List.filter (fun c -> c.dtype = Dtype.Float64) do
+            use _holder = dfx.useConfig(combo.dtype, combo.device, combo.backend)
+            let hypergradient, difference = t.LearningRateHypergradient(combo, fun model lr -> Adam(model, lr=lr))
+            Assert.False(hypergradient.hasnan())
+            Assert.True(hypergradient.allclose(difference, 1e-5, 1e-8))
