@@ -629,10 +629,50 @@ type TestTensor () =
         let fileName = System.IO.Path.GetTempFileName()
         let a = dfx.tensor([[1,2],[3,4]])
         a.save(fileName)
-        for combo in Combos.All do 
+        for combo in Combos.All do
             let aInCombo = combo.move(a)
             let b = Tensor.load(fileName, device=combo.device, dtype=combo.dtype, backend=combo.backend)
             Assert.CheckEqual(aInCombo, b)
+
+    [<Test>]
+    member _.TestTensorSaveLoadSafeTensors () =
+        // Tensors are saved in the safetensors format: the length of a JSON header, the header, and the little-endian elements
+        let fileName = System.IO.Path.GetTempFileName()
+        let dtypeNames = dict [ Dtype.Float64, "F64"; Dtype.Float32, "F32"; Dtype.Float16, "F16"; Dtype.BFloat16, "BF16"; Dtype.Int64, "I64"
+                                Dtype.Int32, "I32"; Dtype.Int16, "I16"; Dtype.Int8, "I8"; Dtype.Byte, "U8"; Dtype.Bool, "BOOL" ]
+        for combo in Combos.All do
+            for a in [ combo.tensor(2.5); combo.tensor([[1.; 2.; 3.]; [4.5; 0.; 0.25]]); combo.zeros([0; 3]) ] do
+                a.save(fileName)
+                let bytes = System.IO.File.ReadAllBytes(fileName)
+                let headerLength = int (BitConverter.ToUInt64(bytes, 0))
+                use header = System.Text.Json.JsonDocument.Parse(ReadOnlyMemory(bytes, 8, headerLength))
+                let entry = header.RootElement.GetProperty("tensor")
+                Assert.CheckEqual(dtypeNames[a.dtype], entry.GetProperty("dtype").GetString())
+                Assert.CheckEqual(a.shape, [| for n in entry.GetProperty("shape").EnumerateArray() -> n.GetInt32() |])
+                let offsets = entry.GetProperty("data_offsets")
+                Assert.CheckEqual(int64 bytes.Length, int64 (8 + headerLength) + offsets[1].GetInt64())
+
+                let b = Tensor.load(fileName, device=combo.device, backend=combo.backend)
+                Assert.CheckEqual(a.dtype, b.dtype)
+                Assert.CheckEqual(a, b)
+
+    [<Test>]
+    member _.TestTensorLoadEarlierFormat () =
+        // Files saved by earlier versions of dfx, with .NET binary serialization, can still be loaded
+        let fileName = System.IO.Path.GetTempFileName()
+        for combo in Combos.All do
+            let a = combo.tensor([[1.; 2.]; [3.; 4.]])
+            saveBinary a fileName
+            let b = Tensor.load(fileName, device=combo.device, backend=combo.backend)
+            Assert.CheckEqual(a, b)
+
+    [<Test>]
+    member _.TestTensorLoadDamagedFile () =
+        let fileName = System.IO.Path.GetTempFileName()
+        dfx.tensor([1.; 2.; 3.]).save(fileName)
+        let bytes = System.IO.File.ReadAllBytes(fileName)
+        System.IO.File.WriteAllBytes(fileName, bytes[.. bytes.Length - 2])
+        isException(fun () -> Tensor.load(fileName))
 
     [<Test>]
     member _.TestTensorClone () =

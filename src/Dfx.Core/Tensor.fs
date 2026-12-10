@@ -338,12 +338,12 @@ type Tensor =
         | TensorR(_), TensorF(_) -> false
         | TensorR(_), TensorR(_) -> true
 
-    /// <summary>Saves the tensor to the given file using a bespoke binary format.</summary>
+    /// <summary>Saves the tensor to the given file in the safetensors format.</summary>
     /// <remarks>
-    ///   The binary format records the elements, backend, element type and shape. It does not record the device.
-    ///   The format used may change from version to version of Dfx.
+    ///   The file records the element type, shape and elements of the tensor, under the name "tensor". It does not record the
+    ///   device or the backend. Other libraries, such as safetensors for Python, can read the file.
     /// </remarks>
-    member t.save(fileName:string) = saveBinary t fileName
+    member t.save(fileName:string) = SafeTensors.write fileName ["dfx.type", "Tensor"] [t.toSafeTensorsRecord("tensor")]
 
     /// <summary>Loads the tensor from the given file using the given element type and configuration.</summary>
     ///
@@ -353,16 +353,36 @@ type Tensor =
     /// <param name="backend">The device of the resulting tensor. Defaults to the current default backend.</param>
     ///
     /// <remarks>
-    ///    The backend at the time of saving the tensor must be available when the tensor is reloaded.
-    ///    The tensor is first loaded into that backend and then moved. As a result, intermediate tensors may be created
-    ///    in the process of reloading.
+    ///    The file must be in the safetensors format and hold one tensor, as written by <c>save</c> or by other libraries.
+    ///    Files written by earlier versions of dfx, in a binary format, can also be loaded, except in F# Interactive and
+    ///    .NET Interactive, where that format is not available.
     /// </remarks>
     static member load(fileName:string, ?device: Device, ?dtype: Dtype, ?backend: Backend):Tensor =
-        let t : Tensor = loadBinary fileName
         let device = defaultArg device Device.Default
-        let dtype = defaultArg dtype t.dtype
         let backend = defaultArg backend Backend.Default
+        let t : Tensor =
+            if SafeTensors.isSafeTensorsFile fileName then
+                match SafeTensors.read fileName with
+                | Ok (_, [record]) -> Tensor.ofSafeTensorsRecord(record, device, backend)
+                | Ok (_, records) -> failwithf "Cannot load a tensor from %s, which holds %d tensors" fileName records.Length
+                | Error e -> failwithf "Cannot load a tensor from %s: %s" fileName e
+            else
+                try loadBinary fileName
+                with e when isBinarySerializationUnavailable e ->
+                    failwithf "Cannot load %s, which is in a binary format of earlier versions of dfx that is not available here, as in F# Interactive or .NET Interactive. Load it in a compiled program and save it again." fileName
+        let dtype = defaultArg dtype t.dtype
         t.move(device=device, dtype=dtype, backend=backend)
+
+    /// Returns the tensor as stored under the given name in a safetensors file.
+    member internal t.toSafeTensorsRecord(name:string) : SafeTensors.Record =
+        let values = t.primalRaw.ViewT([|t.nelement|]).MoveTo(Device.CPU).ToArray()
+        { name = name; dtype = t.dtype; shape = t.shape; bytes = SafeTensors.bytesOfValues t.dtype values }
+
+    /// Returns the tensor stored in a safetensors file, created on the given device and backend.
+    static member internal ofSafeTensorsRecord(record:SafeTensors.Record, device:Device, backend:Backend) : Tensor =
+        let values = SafeTensors.valuesOfBytes record.dtype record.bytes
+        let t : Tensor = Tensor.create(values, device=device, dtype=record.dtype, backend=backend)
+        t.view(record.shape)
 
     /// Returns the tensor after min-max scaling
     member t.normalize() =
@@ -3480,3 +3500,11 @@ type Tensor with
             let dfRevTC(a,b) = OpBinaryTC(a, b, (fun (ap,b,fp,fd) -> (ext.fd_dfda(ap,b,fp,fd))), ext.name+"TC")
             let dfRevCT(a,b) = OpBinaryCT(a, b, (fun (a,bp,fp,fd) -> (ext.fd_dfdb(a,bp,fp,fd))), ext.name+"CT")
             Tensor.OpBinary(a, b, fRaw, fTensor, dfFwdTT, dfFwdTC, dfFwdCT, dfRevTT, dfRevTC, dfRevCT)
+
+/// A collection of named tensors, such as the parameters of a model, that dfx.save and dfx.load write to and read from files
+/// in the safetensors format.
+type internal INamedTensors =
+    /// The names and tensors of the collection, in order.
+    abstract NamedTensors: (string * Tensor) list
+    /// Adds the named tensors to the collection.
+    abstract AddNamedTensors: (string * Tensor) list -> unit

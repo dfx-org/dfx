@@ -41,19 +41,55 @@ type dfx =
     /// <summary>Returns the version of the Dfx.Core assembly.</summary>
     static member version = typeof<Tensor>.Assembly.GetName().Version.ToString()
 
-    /// <summary>Saves the object to the given file using a bespoke binary format.</summary>
+    /// <summary>Saves the object to the given file.</summary>
     /// <remarks>
-    ///   The format used may change from version to version of Dfx.
+    ///   A tensor, or a dictionary of parameters such as the state of a model, is saved in the safetensors format, which records
+    ///   the names, element types, shapes and elements of the tensors, and which other libraries, such as safetensors for Python,
+    ///   can read. Other objects, such as models, are saved in a binary format that may change from version to version of dfx,
+    ///   and that is not available in F# Interactive and .NET Interactive. There, save the state of a model instead, with
+    ///   <c>dfx.save(model.state, fileName)</c>.
     /// </remarks>
-    static member save(value:obj, fileName) = saveBinary value fileName
+    static member save(value:obj, fileName) =
+        match value with
+        | :? Tensor as t -> t.save(fileName)
+        | :? INamedTensors as d ->
+            let records = [ for name, t in d.NamedTensors -> t.toSafeTensorsRecord(name) ]
+            SafeTensors.write fileName ["dfx.type", "ParameterDict"] records
+        | _ ->
+            try saveBinary value fileName
+            with e when isBinarySerializationUnavailable e ->
+                failwithf "Cannot save the %s, which needs a binary format that is not available here, as in F# Interactive or .NET Interactive. Tensors and the state of a model can be saved anywhere, for example with dfx.save(model.state, fileName)." (value.GetType().Name)
 
-    /// <summary>Loads an object from the given file using a bespoke binary format.</summary>
+    /// <summary>Loads an object from the given file.</summary>
     /// <remarks>
-    ///   The format used may change from version to version of Dfx.
+    ///   A file in the safetensors format is loaded as a <c>Tensor</c> or as a <c>ParameterDict</c>, such as the state of a
+    ///   model, according to the type of the result, with the tensors on the default device and backend. Other files are
+    ///   loaded with the binary format of <c>dfx.save</c>, which is not available in F# Interactive and .NET Interactive.
     /// </remarks>
-    // TODO: this can be improved to traverse the loaded data structure to discover any contained Tensor objects
-    // and move all tensors to the config specified by a given set of device, dtype, backend arguments.
-    static member load(fileName) = loadBinary fileName
+    static member load(fileName) : 'T =
+        if SafeTensors.isSafeTensorsFile fileName then
+            let metadata, records =
+                match SafeTensors.read fileName with
+                | Ok contents -> contents
+                | Error e -> failwithf "Cannot load from %s: %s" fileName e
+            let tensor (record: SafeTensors.Record) = Tensor.ofSafeTensorsRecord(record, Device.Default, Backend.Default)
+            let resultType = typeof<'T>
+            let savedAsTensor = metadata |> List.contains ("dfx.type", "Tensor")
+            if resultType = typeof<Tensor> || (resultType = typeof<obj> && savedAsTensor) then
+                match records with
+                | [record] -> tensor record |> box :?> 'T
+                | _ -> failwithf "Cannot load a tensor from %s, which holds %d tensors" fileName records.Length
+            elif typeof<INamedTensors>.IsAssignableFrom(resultType) && not (isNull (resultType.GetConstructor(System.Type.EmptyTypes))) then
+                let result = System.Activator.CreateInstance<'T>()
+                try (box result :?> INamedTensors).AddNamedTensors([ for record in records -> record.name, tensor record ])
+                with e -> failwithf "Cannot load %s as %s: %s" fileName resultType.Name e.Message
+                result
+            else
+                failwithf "Cannot load %s as %s: the file holds tensors in the safetensors format, which can be loaded as a Tensor or as a ParameterDict, such as the state of a model" fileName resultType.Name
+        else
+            try loadBinary fileName
+            with e when isBinarySerializationUnavailable e ->
+                failwithf "Cannot load %s, which is in a binary format that is not available here, as in F# Interactive or .NET Interactive. Load it in a compiled program, where tensors and the state of a model can be saved again in a format that can be loaded anywhere." fileName
 
     /// <summary>Returns a new uninitialized tensor filled with arbitrary values for the given shape, element type and configuration</summary>
     /// <param name="shape">The desired shape of returned tensor.</param>

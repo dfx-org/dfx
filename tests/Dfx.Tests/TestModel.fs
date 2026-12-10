@@ -459,6 +459,32 @@ type TestModel () =
         Assert.CheckEqual(y1, y2)
 
     [<Test>]
+    member _.TestModelSaveLoadStateSafeTensors () =
+        // The state is saved in the safetensors format, under the names of the parameters and buffers, in order
+        let net1 = ModelStyle1WithParamBuffer()
+        let names = [ for n, _ in net1.state -> n ]
+        let fileName = System.IO.Path.GetTempFileName()
+        dfx.save(net1.state, fileName)
+        let bytes = System.IO.File.ReadAllBytes(fileName)
+        let headerLength = int (System.BitConverter.ToUInt64(bytes, 0))
+        use header = System.Text.Json.JsonDocument.Parse(System.ReadOnlyMemory(bytes, 8, headerLength))
+        Assert.CheckEqual(names, [ for p in header.RootElement.EnumerateObject() do if p.Name <> "__metadata__" then p.Name ])
+
+        let state: ParameterDict = dfx.load(fileName)
+        Assert.CheckEqual(names, [ for n, _ in state -> n ])
+        Assert.CheckEqual(net1.stateVector, state.flatten())
+
+        // Such a file can be loaded only as a ParameterDict, or as a Tensor if it holds one tensor
+        isException(fun () -> let t: Tensor = dfx.load(fileName) in t)
+        isException(fun () -> let m: Model = dfx.load(fileName) in m)
+
+        // A state saved by an earlier version of dfx, with .NET binary serialization, can still be loaded
+        Dfx.Util.UtilAutoOpens.saveBinary net1.state fileName
+        let net2 = ModelStyle1WithParamBuffer()
+        net2.state <- dfx.load(fileName)
+        Assert.CheckEqual(net1.stateVector, net2.stateVector)
+
+    [<Test>]
     member _.TestModelSaveLoadStateDiff () =
         let net1 = ModelStyle1WithParamBuffer()
         // net1 is not differentiable

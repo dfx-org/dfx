@@ -427,6 +427,8 @@ module UtilAutoOpens =
                 v
 
     /// Saves the given value to the given local file using binary serialization.
+    // Not inlined, so that callers can catch the failure to load BinaryFormatter, which happens when this function is compiled
+    [<System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)>]
     let saveBinary (object: 'T) (fileName:string) =
         let formatter = BinaryFormatter()
         let fs = new FileStream(fileName, FileMode.Create)
@@ -440,6 +442,7 @@ module UtilAutoOpens =
         | :? SerializationException as e -> failwithf "Cannot save to file. %A" e.Message
 
     /// Loads the given value from the given local file using binary serialization.
+    [<System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)>]
     let loadBinary (fileName:string):'T =
         let formatter = BinaryFormatter()
         let fs = new FileStream(fileName, FileMode.Open)
@@ -451,6 +454,15 @@ module UtilAutoOpens =
             object
         with
         | :? SerializationException as e -> failwithf "Cannot load from file. %A" e.Message
+
+    /// Indicates whether the exception shows that binary serialization is not available, as in F# Interactive and .NET Interactive.
+    let internal isBinarySerializationUnavailable (e: exn) =
+        let isFormattersAssembly (name: string) = not (isNull name) && name.StartsWith("System.Runtime.Serialization.Formatters")
+        match e with
+        | :? FileLoadException as e -> isFormattersAssembly e.FileName
+        | :? FileNotFoundException as e -> isFormattersAssembly e.FileName
+        | :? NotSupportedException -> e.Message.Contains("BinaryFormatter")
+        | _ -> false
 
     /// Value of log(sqrt(2*Math.PI)).
     let logSqrt2Pi = log(sqrt(2. * Math.PI))
@@ -520,3 +532,153 @@ module UtilAutoOpens =
 
     // Avoids warning FS3370 in F# 6
     let (:=) (r: 'T ref) (v: 'T)  = r.Value <- v
+
+
+/// Reads and writes files in the safetensors format, which other libraries, such as safetensors for Python, also read and
+/// write. A file holds an 8-byte little-endian header length, a JSON header giving the element type, shape and byte range of
+/// each tensor together with string metadata, and then the little-endian elements of the tensors.
+module internal SafeTensors =
+    open System.Buffers.Binary
+    open System.Runtime.InteropServices
+    open System.Text.Json
+    open Dfx
+
+    /// A tensor as stored in a safetensors file.
+    type Record = { name: string; dtype: Dtype; shape: int[]; bytes: byte[] }
+
+    let private dtypeNames =
+        [ Dtype.Float64, "F64"; Dtype.Float32, "F32"; Dtype.Float16, "F16"; Dtype.BFloat16, "BF16"; Dtype.Int64, "I64"
+          Dtype.Int32, "I32"; Dtype.Int16, "I16"; Dtype.Int8, "I8"; Dtype.Byte, "U8"; Dtype.Bool, "BOOL" ]
+
+    let private elementSize (dtype: Dtype) =
+        match dtype with
+        | Dtype.Float64 | Dtype.Int64 -> 8
+        | Dtype.Float32 | Dtype.Int32 -> 4
+        | Dtype.Float16 | Dtype.BFloat16 | Dtype.Int16 -> 2
+        | Dtype.Int8 | Dtype.Byte | Dtype.Bool -> 1
+
+    let private asBytes<'T when 'T: struct and 'T: unmanaged and 'T :> ValueType and 'T : (new : unit -> 'T)> (values: 'T[]) =
+        MemoryMarshal.AsBytes(ReadOnlySpan<'T>(values)).ToArray()
+
+    let private ofBytes<'T when 'T: struct and 'T: unmanaged and 'T :> ValueType and 'T : (new : unit -> 'T)> (bytes: byte[]) =
+        MemoryMarshal.Cast<byte, 'T>(ReadOnlySpan<byte>(bytes)).ToArray()
+
+    // Rounds to the nearest BFloat16 value, with ties to even
+    let private bfloat16Bits (v: float32) =
+        if Single.IsNaN v then 0x7FC0us
+        else
+            let bits = BitConverter.SingleToUInt32Bits v
+            uint16 ((bits + 0x7FFFu + ((bits >>> 16) &&& 1u)) >>> 16)
+
+    /// Returns the little-endian bytes of the elements of a tensor of the given element type, given as by toArray for a
+    /// one-dimensional tensor. The elements of Float16 and BFloat16 tensors are given as float32 values.
+    let bytesOfValues (dtype: Dtype) (values: Array) : byte[] =
+        if not BitConverter.IsLittleEndian then failwith "Saving tensors is supported only on little-endian platforms"
+        match dtype with
+        | Dtype.Float64 -> asBytes (values :?> float[])
+        | Dtype.Float32 -> asBytes (values :?> float32[])
+        | Dtype.Float16 -> asBytes (values :?> float32[] |> Array.map (fun v -> (Half.op_Explicit v : Half)))
+        | Dtype.BFloat16 -> asBytes (values :?> float32[] |> Array.map bfloat16Bits)
+        | Dtype.Int64 -> asBytes (values :?> int64[])
+        | Dtype.Int32 -> asBytes (values :?> int32[])
+        | Dtype.Int16 -> asBytes (values :?> int16[])
+        | Dtype.Int8 -> asBytes (values :?> sbyte[])
+        | Dtype.Byte -> Array.copy (values :?> byte[])
+        | Dtype.Bool -> values :?> bool[] |> Array.map (fun b -> if b then 1uy else 0uy)
+
+    /// Returns the elements stored in the little-endian bytes, as an array from which a tensor of the given element type can be
+    /// created. The elements of Float16 and BFloat16 tensors are returned as float32 values.
+    let valuesOfBytes (dtype: Dtype) (bytes: byte[]) : Array =
+        if not BitConverter.IsLittleEndian then failwith "Loading tensors is supported only on little-endian platforms"
+        match dtype with
+        | Dtype.Float64 -> ofBytes<float> bytes :> Array
+        | Dtype.Float32 -> ofBytes<float32> bytes :> Array
+        | Dtype.Float16 -> ofBytes<Half> bytes |> Array.map float32 :> Array
+        | Dtype.BFloat16 -> ofBytes<uint16> bytes |> Array.map (fun b -> BitConverter.UInt32BitsToSingle(uint32 b <<< 16)) :> Array
+        | Dtype.Int64 -> ofBytes<int64> bytes :> Array
+        | Dtype.Int32 -> ofBytes<int32> bytes :> Array
+        | Dtype.Int16 -> ofBytes<int16> bytes :> Array
+        | Dtype.Int8 -> ofBytes<sbyte> bytes :> Array
+        | Dtype.Byte -> Array.copy bytes :> Array
+        | Dtype.Bool -> bytes |> Array.map (fun b -> b <> 0uy) :> Array
+
+    /// Indicates whether the file starts with the header of a safetensors file.
+    let isSafeTensorsFile (fileName: string) =
+        use fs = new FileStream(fileName, FileMode.Open, FileAccess.Read)
+        if fs.Length < 10L then false else
+        let prefix = Array.zeroCreate<byte> 9
+        fs.ReadExactly(prefix, 0, prefix.Length)
+        let headerLength = BinaryPrimitives.ReadUInt64LittleEndian(ReadOnlySpan(prefix, 0, 8))
+        headerLength >= 2UL && headerLength <= uint64 (fs.Length - 8L) && prefix[8] = byte '{'
+
+    /// Writes the metadata and the tensors to the file, replacing the file only once the new contents are complete.
+    let write (fileName: string) (metadata: (string * string) list) (records: Record list) =
+        use header = new MemoryStream()
+        use json = new Utf8JsonWriter(header)
+        json.WriteStartObject()
+        if not metadata.IsEmpty then
+            json.WriteStartObject("__metadata__")
+            for key, value in metadata do json.WriteString(key, value)
+            json.WriteEndObject()
+        let mutable offset = 0L
+        for r in records do
+            json.WriteStartObject(r.name)
+            json.WriteString("dtype", dtypeNames |> List.find (fun (dtype, _) -> dtype = r.dtype) |> snd)
+            json.WriteStartArray("shape")
+            for n in r.shape do json.WriteNumberValue(n)
+            json.WriteEndArray()
+            json.WriteStartArray("data_offsets")
+            json.WriteNumberValue(offset)
+            json.WriteNumberValue(offset + int64 r.bytes.Length)
+            json.WriteEndArray()
+            json.WriteEndObject()
+            offset <- offset + int64 r.bytes.Length
+        json.WriteEndObject()
+        json.Flush()
+        // Pad the header with spaces, so that the tensors start at a multiple of 8 bytes
+        while header.Length % 8L <> 0L do header.WriteByte(byte ' ')
+        let headerLength = Array.zeroCreate<byte> 8
+        BinaryPrimitives.WriteUInt64LittleEndian(Span(headerLength), uint64 header.Length)
+        let tempFileName = fileName + ".tmp"
+        do
+            use fs = new FileStream(tempFileName, FileMode.Create, FileAccess.Write)
+            fs.Write(headerLength, 0, headerLength.Length)
+            header.WriteTo(fs)
+            for r in records do fs.Write(r.bytes, 0, r.bytes.Length)
+            fs.Flush(true)
+        File.Move(tempFileName, fileName, true)
+
+    /// Reads the metadata and the tensors of the file, with the tensors in the order in which the header lists them.
+    let read (fileName: string) : Result<(string * string) list * Record list, string> =
+        try
+            let bytes = File.ReadAllBytes(fileName)
+            if bytes.Length < 8 then Error "the file is too short" else
+            let headerLength = BinaryPrimitives.ReadUInt64LittleEndian(ReadOnlySpan(bytes, 0, 8))
+            if headerLength > uint64 (bytes.Length - 8) then Error "the file is shorter than its header says" else
+            let dataStart = 8 + int headerLength
+            use header = JsonDocument.Parse(ReadOnlyMemory(bytes, 8, int headerLength))
+            let metadata = ResizeArray()
+            let records = ResizeArray()
+            let errors = ResizeArray()
+            for entry in header.RootElement.EnumerateObject() do
+                if entry.Name = "__metadata__" then
+                    for m in entry.Value.EnumerateObject() do metadata.Add((m.Name, m.Value.GetString()))
+                else
+                    let dtypeName = entry.Value.GetProperty("dtype").GetString()
+                    let shape = [| for n in entry.Value.GetProperty("shape").EnumerateArray() -> n.GetInt32() |]
+                    let offsets = [| for o in entry.Value.GetProperty("data_offsets").EnumerateArray() -> o.GetInt64() |]
+                    match dtypeNames |> List.tryFind (fun (_, name) -> name = dtypeName) with
+                    | None -> errors.Add(sprintf "tensor %s has the element type %s, which is not supported" entry.Name dtypeName)
+                    | Some (dtype, _) ->
+                        let length = shape |> Array.fold (fun n d -> n * int64 d) (int64 (elementSize dtype))
+                        let fits =
+                            offsets.Length = 2 && offsets[0] >= 0L && shape |> Array.forall (fun d -> d >= 0)
+                            && offsets[1] - offsets[0] = length && int64 dataStart + offsets[1] <= int64 bytes.Length
+                        if fits then
+                            let bytes = bytes[dataStart + int offsets[0] .. dataStart + int offsets[1] - 1]
+                            records.Add({ name = entry.Name; dtype = dtype; shape = shape; bytes = bytes })
+                        else
+                            errors.Add(sprintf "the byte range of tensor %s does not fit its shape or the file" entry.Name)
+            if errors.Count > 0 then Error errors[0]
+            else Ok (List.ofSeq metadata, List.ofSeq records)
+        with e -> Error e.Message
