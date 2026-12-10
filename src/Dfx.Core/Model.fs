@@ -12,6 +12,77 @@ open System.Collections.Generic
 open System.Collections.Specialized
 
 
+/// Copies models in memory, for their clone method.
+module internal ModelCopy =
+    open System
+    open System.Reflection
+    open System.Runtime.CompilerServices
+
+    let rec private instanceFields (t: Type) : FieldInfo[] =
+        if isNull t then [||]
+        else Array.append (t.GetFields(BindingFlags.Instance ||| BindingFlags.Public ||| BindingFlags.NonPublic ||| BindingFlags.DeclaredOnly)) (instanceFields t.BaseType)
+
+    // Objects that are kept rather than copied: immutable values, and objects that hold runtime or native resources
+    let private isShared (t: Type) =
+        t.IsPrimitive || t.IsEnum || t.IsPointer || t = typeof<string> || t = typeof<decimal>
+        || typeof<Backend>.IsAssignableFrom(t) || typeof<Dfx.Backends.RawTensor>.IsAssignableFrom(t) || typeof<MemberInfo>.IsAssignableFrom(t)
+        || typeof<Delegate>.IsAssignableFrom(t) || typeof<MarshalByRefObject>.IsAssignableFrom(t)
+        || typeof<System.Runtime.ConstrainedExecution.CriticalFinalizerObject>.IsAssignableFrom(t)
+        || typeof<System.Threading.Tasks.Task>.IsAssignableFrom(t)
+        || t.Assembly.GetName().Name.StartsWith("TorchSharp")
+
+    let private hasDefaultConstructor (t: Type) = not (isNull (t.GetConstructor(Type.EmptyTypes)))
+
+    /// Returns a copy of the value in which every object reachable through fields is copied once, so that the copy shares no
+    /// mutable state with the value but keeps the sharing and cycles among its objects. Tensors are copied with clone, which
+    /// keeps their values but not their derivatives. Immutable values, and objects that hold runtime or native resources, are
+    /// kept. Dictionaries and lists are rebuilt by adding copies of their entries.
+    let copy (value: obj) : obj =
+        let copies = Dictionary<obj, obj>(HashIdentity.Reference)
+        let rec copyObj (value: obj) : obj =
+            if isNull value then null else
+            match copies.TryGetValue(value) with
+            | true, copied -> copied
+            | _ ->
+            let t = value.GetType()
+            if isShared t then value else
+            match value with
+            | :? Tensor as tensor ->
+                let copied = tensor.clone()
+                copies[value] <- copied
+                box copied
+            | :? Array as array ->
+                let copied = array.Clone() :?> Array
+                copies[value] <- copied
+                if not (isShared (t.GetElementType())) then
+                    let lengths = Array.init array.Rank array.GetLength
+                    let index = Array.zeroCreate array.Rank
+                    for k in 0 .. array.Length - 1 do
+                        let mutable rest = k
+                        for d in array.Rank - 1 .. -1 .. 0 do
+                            index[d] <- rest % lengths[d]
+                            rest <- rest / lengths[d]
+                        copied.SetValue(copyObj (array.GetValue(index)), index)
+                box copied
+            | :? IDictionary as dictionary when hasDefaultConstructor t ->
+                let copied = Activator.CreateInstance(t) :?> IDictionary
+                copies[value] <- copied
+                let entries = dictionary.GetEnumerator()
+                while entries.MoveNext() do copied.Add(copyObj entries.Key, copyObj entries.Value)
+                box copied
+            | :? IList as list when hasDefaultConstructor t ->
+                let copied = Activator.CreateInstance(t) :?> IList
+                copies[value] <- copied
+                for item in list do copied.Add(copyObj item) |> ignore
+                box copied
+            | _ ->
+                let copied = RuntimeHelpers.GetUninitializedObject(t)
+                copies[value] <- copied
+                for field in instanceFields t do field.SetValue(copied, copyObj (field.GetValue(value)))
+                copied
+        copyObj value
+
+
 /// <namespacedoc>
 ///   <summary>Contains types and functionality related to describing models.</summary>
 /// </namespacedoc>
@@ -62,7 +133,7 @@ type ParameterDict() =
 
     interface INamedTensors with
         member d.NamedTensors = [ for n, p in d -> n, p.value ]
-        member d.AddNamedTensors(tensors) = for n, t in tensors do d.add(n, Parameter(t))
+        member d.LoadNamedTensors(tensors) = for n, t in tensors do d.add(n, Parameter(t))
 
     member d.count = d.parameters.Count
 
@@ -476,11 +547,27 @@ type ModelBase() =
     member m.move(?device, ?dtype, ?backend) = 
         m.state.move(?device=device, ?dtype=dtype, ?backend=backend)
 
-    /// <summary>TBD</summary>
-    member m.clone():ModelBase = 
-        let fileName = System.IO.Path.GetTempFileName()
-        dfx.save(m, fileName)
-        dfx.load(fileName)
+    /// <summary>Returns a copy of the model.</summary>
+    /// <remarks>
+    ///   The copy is made in memory and shares no parameters, buffers or sub-models with the model. Its parameters and buffers
+    ///   hold copies of the values of those of the model, without derivatives.
+    /// </remarks>
+    member m.clone():ModelBase = ModelCopy.copy (box m) :?> ModelBase
+
+    interface INamedTensors with
+        member m.NamedTensors = [ for n, p in m.state -> n, p.value ]
+        member m.LoadNamedTensors(tensors) =
+            let names = [ for n, _ in m.state -> n ]
+            let loaded = List.map fst tensors
+            let missing = names |> List.filter (fun n -> not (List.contains n loaded))
+            let unexpected = loaded |> List.filter (fun n -> not (List.contains n names))
+            if not missing.IsEmpty || not unexpected.IsEmpty then
+                failwithf "the file does not hold the state of this model: missing %A, unexpected %A" missing unexpected
+            for n, t in tensors do
+                let p = m.state.parameters[n] :?> Parameter
+                if t.shape <> p.value.shape then
+                    failwithf "the file has shape %A for %s, which has shape %A in this model" t.shape n p.value.shape
+                p.value <- t.move(p.value.device, p.value.dtype, p.value.backend)
 
     /// Describes a descendant of this model. The model is its own first descendant; it is described by its type name,
     /// as describing it with ToString would recurse.

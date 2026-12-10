@@ -725,74 +725,25 @@ type TestDfx () =
         Assert.AreEqual(x.derivative.shape, [||])
 
     [<Test>]
-    member _.TestLoadSaveGeneric() =
-        // string
-        let v1 = "Hello, world!"
-        let f1 = System.IO.Path.GetTempFileName()
-        dfx.save(v1, f1)
-        let v1b = dfx.load(f1)
-        Assert.CheckEqual(v1, v1b)
+    member _.TestSaveLoadKinds() =
+        let fileName = System.IO.Path.GetTempFileName()
 
-        // int
-        let v2 = 128
-        let f2 = System.IO.Path.GetTempFileName()
-        dfx.save(v2, f2)
-        let v2b = dfx.load(f2)
-        Assert.CheckEqual(v2, v2b)
+        // A tensor
+        let t = dfx.tensor([1, 2, 3])
+        dfx.save(t, fileName)
+        let t2: Tensor = dfx.load(fileName)
+        Assert.CheckEqual(t, t2)
 
-        // float
-        let v3 = 3.14
-        let f3 = System.IO.Path.GetTempFileName()
-        dfx.save(v3, f3)
-        let v3b = dfx.load(f3)
-        Assert.CheckEqual(v3, v3b)
+        // A model, through its state
+        let m = Linear(10, 10)
+        dfx.save(m, fileName)
+        let m2 = Linear(10, 10)
+        m2.state <- dfx.load(fileName)
+        Assert.CheckEqual(m.parametersVector, m2.parametersVector)
 
-        // bool
-        let v4 = true
-        let f4 = System.IO.Path.GetTempFileName()
-        dfx.save(v4, f4)
-        let v4b = dfx.load(f4)
-        Assert.CheckEqual(v4, v4b)
-
-        // list
-        let v5 = [1, 2, 3]
-        let f5 = System.IO.Path.GetTempFileName()
-        dfx.save(v5, f5)
-        let v5b = dfx.load(f5)
-        Assert.CheckEqual(v5, v5b)
-
-        // tuple
-        let v6 = (1, 2, 3)
-        let f6 = System.IO.Path.GetTempFileName()
-        dfx.save(v6, f6)
-        let v6b = dfx.load(f6)
-        Assert.CheckEqual(v6, v6b)
-
-        // dict
-        let v7 = [("a", 1), ("b", 2), ("c", 3)]
-        let f7 = System.IO.Path.GetTempFileName()
-        dfx.save(v7, f7)
-        let v7b = dfx.load(f7)
-        Assert.CheckEqual(v7, v7b)
-
-        // tuple of dicts
-        let v8 = ([("a", 1), ("b", 2), ("c", 3)], [("a", 1), ("b", 2), ("c", 3)])
-        let f8 = System.IO.Path.GetTempFileName()
-        dfx.save(v8, f8)
-        let v8b = dfx.load(f8)
-        Assert.CheckEqual(v8, v8b)
-
-        // tensor
-        let v9 = dfx.tensor([1, 2, 3])
-        let f9 = System.IO.Path.GetTempFileName()
-        dfx.save(v9, f9)
-        let v9b = dfx.load(f9)
-        Assert.CheckEqual(v9, v9b)
-
-        // model
-        let v10 = Linear(10, 10)
-        let f10 = System.IO.Path.GetTempFileName()
-        dfx.save(v10, f10)
-        let v10b:Model = dfx.load(f10)
-        Assert.CheckEqual(v10.parametersVector, v10b.parametersVector)
+        // Other values cannot be saved
+        isException(fun () -> dfx.save("Hello, world!", fileName))
+        isException(fun () -> dfx.save(128, fileName))
+        isException(fun () -> dfx.save([1, 2, 3], fileName))
+        isException(fun () -> dfx.save((1, 2, 3), fileName))
 
