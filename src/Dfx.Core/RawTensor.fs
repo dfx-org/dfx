@@ -222,9 +222,14 @@ type RawTensor() =
                 match values |> DataConverter.tryFlatArrayAndShape<float32> with
                 | Some (values, shape) -> ((values :> Array), shape, Dtype.Float32)
                 | _ ->
-                // Exception: If data is double and no dtype is given by the user, prefer a Float32 tensor
+                // Exception: If data is double and no dtype is given by the user, use the default floating-point dtype,
+                // as PyTorch does with Python floats. This is Float32 unless another floating-point dtype is configured.
                 match values |> DataConverter.tryFlatArrayAndShape<double> with
-                | Some (values, shape) -> ((values |> Array.map float32 :> Array), shape, Dtype.Float32)
+                | Some (values, shape) ->
+                    match Dtype.Default with
+                    | Dtype.Float64 -> ((values :> Array), shape, Dtype.Float64)
+                    | Dtype.Float16 | Dtype.BFloat16 -> ((values |> Array.map float32 :> Array), shape, Dtype.Default)
+                    | _ -> ((values |> Array.map float32 :> Array), shape, Dtype.Float32)
                 | _ ->
                 match values |> DataConverter.tryFlatArrayAndShape<int64> with
                 | Some (values, shape) -> ((values :> Array), shape, Dtype.Int64)
