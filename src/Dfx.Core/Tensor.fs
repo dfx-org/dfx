@@ -3501,10 +3501,10 @@ type Tensor with
             let dfRevCT(a,b) = OpBinaryCT(a, b, (fun (a,bp,fp,fd) -> (ext.fd_dfdb(a,bp,fp,fd))), ext.name+"CT")
             Tensor.OpBinary(a, b, fRaw, fTensor, dfFwdTT, dfFwdTC, dfFwdCT, dfRevTT, dfRevTC, dfRevCT)
 
-/// A collection of named tensors, such as the parameters of a model, that dfx.save and dfx.load write to and read from files
-/// in the safetensors format.
+/// A collection of named tensors, such as a dictionary of parameters or a model through its state, that dfx.save and dfx.load
+/// write to and read from files in the safetensors format.
 type internal INamedTensors =
     /// The names and tensors of the collection, in order.
     abstract NamedTensors: (string * Tensor) list
-    /// Adds the named tensors to the collection.
-    abstract AddNamedTensors: (string * Tensor) list -> unit
+    /// Takes the named tensors loaded from a file: a new dictionary of parameters adds them, and a model sets its state to them.
+    abstract LoadNamedTensors: (string * Tensor) list -> unit

@@ -472,12 +472,13 @@ type TestModel () =
 
     [<Test>]
     member _.TestModelSaveLoad () =
+        // Saving a model saves its state, and loading creates the model, whose class has a constructor without arguments
         let net1 = ModelStyle1WithParamBuffer()
         let p1 = net1.stateVector
         let fileName = System.IO.Path.GetTempFileName()
         dfx.save(net1, fileName)
 
-        let net2:Model = dfx.load(fileName)
+        let net2: ModelStyle1WithParamBuffer = dfx.load(fileName)
         let p2 = net2.stateVector
         Assert.CheckEqual(p1, p2)
 
@@ -485,6 +486,10 @@ type TestModel () =
         let y1 = x --> net1
         let y2 = x --> net2
         Assert.CheckEqual(y1, y2)
+
+        // The class must have a constructor without arguments, and the parameters and buffers must match those of the file
+        isException(fun () -> let m: Model = dfx.load(fileName) in m)
+        isException(fun () -> let m: ModelStyle1 = dfx.load(fileName) in m)
 
     [<Test>]
     member _.TestModelSaveLoadStateSafeTensors () =
@@ -564,37 +569,22 @@ type TestModel () =
     [<Test>]
     member _.TestModelSaveLoadDiff () =
         let net1 = ModelStyle1WithParamBuffer()
-        // net1 is not differentiable
         net1.reverseDiff()
         // net1 is reverse-mode differentiable
-        let b1 = net1.buffersVector
-        let p1 = net1.parametersVector
         let s1 = net1.stateVector
         let fileName = System.IO.Path.GetTempFileName()
         dfx.save(net1, fileName)
         Assert.True(net1.isReverseDiff)
-        Assert.True(b1.isNoDiff)
-        Assert.True(p1.isReverseDiff)
-        Assert.True(s1.isNoDiff)
 
-        let net2:Model = dfx.load(fileName)
-        // net2 is reverse-mode differentiable
-        // This is because the entire network was saved and loaded back
-        let b2 = net2.buffersVector
-        let p2 = net2.parametersVector
-        let s2 = net2.stateVector
-        Assert.CheckEqual(b1, b2)
-        Assert.CheckEqual(p1, p2)
-        Assert.CheckEqual(s1, s2)
-        Assert.True(net2.isReverseDiff)
-        Assert.True(b2.isNoDiff)
-        Assert.True(p2.isReverseDiff)
-        Assert.True(s2.isNoDiff)
+        // The state is saved without derivatives, so the loaded model is not differentiable
+        let net2: ModelStyle1WithParamBuffer = dfx.load(fileName)
+        Assert.True(net2.isNoDiff)
+        Assert.CheckEqual(s1, net2.stateVector)
 
         let x = dfx.randn([1;20])
         let y1 = x --> net1
         let y2 = x --> net2
-        Assert.CheckEqual(y1, y2)
+        Assert.CheckEqual(y1.primal, y2)
 
     [<Test>]
     member _.TestModelMove () =
@@ -697,6 +687,39 @@ type TestModel () =
         let y1 = x --> net1
         let y2 = x --> net2
         Assert.CheckEqual(y1, y2)
+
+    [<Test>]
+    member _.TestModelCloneIsIndependent () =
+        // The copy has its own parameters, also where functions of the model capture them
+        let p = Parameter(dfx.tensor([2.]))
+        let net1 = Model((fun (x: Tensor) -> x * p.value), parameters=[p])
+        let x = dfx.tensor([1.; 2.; 3.])
+        let net2 = net1.clone()
+        Assert.CheckEqual(net1.forward(x), net2.forward(x))
+        net2.parametersVector <- dfx.tensor([3.])
+        Assert.CheckEqual(dfx.tensor([3.; 6.; 9.]), net2.forward(x))
+        Assert.CheckEqual(dfx.tensor([2.; 4.; 6.]), net1.forward(x))
+
+        // A composed model is copied with its sub-models
+        let net3 = Linear(3, 2) --> dfx.relu --> net1
+        let net4 = net3.clone()
+        let y3 = net3.forward(x.view([1; 3]))
+        Assert.CheckEqual(y3, net4.forward(x.view([1; 3])))
+        Assert.CheckEqual([ for n, _ in net3.state -> n ], [ for n, _ in net4.state -> n ])
+        net4.parametersVector <- net4.parametersVector + 1.
+        Assert.CheckEqual(y3, net3.forward(x.view([1; 3])))
+
+    [<Test>]
+    member _.TestModelCloneKeepsConfiguration () =
+        for combo in Combos.AllDevicesAndBackendsFloat32 do
+            let net1 = ModelStyle1WithParamBuffer()
+            net1.move(combo.device, combo.dtype, combo.backend)
+            let net2 = net1.clone()
+            for _, p in net2.state do
+                Assert.CheckEqual(combo.device, p.value.device)
+                Assert.CheckEqual(combo.dtype, p.value.dtype)
+                Assert.CheckEqual(combo.backend, p.value.backend)
+            Assert.CheckEqual(net1.stateVector, net2.stateVector)
 
     [<Test>]
     member _.TestModelGeneric () =
